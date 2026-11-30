@@ -146,7 +146,7 @@ codeunit 50198 "GJW Assembly Bulk Processor"
 
         // Almacén destino (donde quedará el producto ensamblado)
         if GetTextValue(ProductObj, 'almacenDestino') <> '' then
-            AssemblyHeader.Validate("Location Code", GetTextValue(ProductObj, 'almacenDestino'));
+            AssemblyHeader.Validate("Location Code", AlmacenDestinoVigente(GetTextValue(ProductObj, 'almacenDestino')));
 
         // Unit of Measure
         if GetTextValue(ProductObj, 'unitOfMeasure') <> '' then
@@ -196,21 +196,22 @@ codeunit 50198 "GJW Assembly Bulk Processor"
                     Clear(TempDimSetEntry);
                     TempDimSetEntry.DeleteAll();
 
-                    // Si el Location es F-MADERAS, asignar AC = PRO FABRICACION y CC = F-MADERAS
-                    if AssemblyLine."Location Code" = 'F-MADERAS' then begin
-                        // Dimensión 1: AC = PRO FABRICACION
+                    // ALM-FAB (almacén de fábrica desde el 24-nov-2026, antes F-MADERAS) exige
+                    // AC = PRO INVENTARIO y CC = INV («Mismo código»), igual que ALM-GRAL.
+                    if AssemblyLine."Location Code" = 'ALM-FAB' then begin
+                        // Dimensión 1: AC = PRO INVENTARIO
                         TempDimSetEntry.Init();
                         TempDimSetEntry."Dimension Code" := 'AC';
-                        TempDimSetEntry."Dimension Value Code" := 'PRO FABRICACION';
-                        if DimensionValue.Get('AC', 'PRO FABRICACION') then
+                        TempDimSetEntry."Dimension Value Code" := 'PRO INVENTARIO';
+                        if DimensionValue.Get('AC', 'PRO INVENTARIO') then
                             TempDimSetEntry."Dimension Value ID" := DimensionValue."Dimension Value ID";
                         TempDimSetEntry.Insert();
 
-                        // Dimensión 2: CC = F-MADERAS
+                        // Dimensión 2: CC = INV
                         TempDimSetEntry.Init();
                         TempDimSetEntry."Dimension Code" := 'CC';
-                        TempDimSetEntry."Dimension Value Code" := 'F-MADERAS';
-                        if DimensionValue.Get('CC', 'F-MADERAS') then
+                        TempDimSetEntry."Dimension Value Code" := 'INV';
+                        if DimensionValue.Get('CC', 'INV') then
                             TempDimSetEntry."Dimension Value ID" := DimensionValue."Dimension Value ID";
                         TempDimSetEntry.Insert();
 
@@ -264,7 +265,7 @@ codeunit 50198 "GJW Assembly Bulk Processor"
                         // CRÍTICO: FORZAR Location Code aquí antes de buscar el lote
                         // BC lo sobrescribe con el del header, necesitamos el almacenOrigen
                         if GetTextValue(ComponentObj, 'almacenOrigen') <> '' then begin
-                            AssemblyLine."Location Code" := GetTextValue(ComponentObj, 'almacenOrigen');
+                            AssemblyLine."Location Code" := AlmacenOrigenVigente(GetTextValue(ComponentObj, 'almacenOrigen'));
                             AssemblyLine.Modify(true);
                             AssemblyLine.Find(); // Refrescar
                         end;
@@ -420,7 +421,7 @@ codeunit 50198 "GJW Assembly Bulk Processor"
         if (AssemblyLine.Type = AssemblyLine.Type::Item) and (GetTextValue(ComponentObj, 'almacenOrigen') <> '') then begin
             // NO usar Validate aquí porque puede disparar otras validaciones
             // Asignación directa del campo
-            AssemblyLine."Location Code" := GetTextValue(ComponentObj, 'almacenOrigen');
+            AssemblyLine."Location Code" := AlmacenOrigenVigente(GetTextValue(ComponentObj, 'almacenOrigen'));
         end;
 
         // Cantidad a consumir
@@ -531,6 +532,29 @@ codeunit 50198 "GJW Assembly Bulk Processor"
     end;
 
     // Helper functions para JSON
+    // Bodegas de fábrica F- (24-nov-2026): ese día todo su inventario pasó a ALM-FAB en BC
+    // (documentos TRASL-FAB-*). Un componente que todavía se pide desde una F- (el Power App de
+    // producción mandaba almacenOrigen = F-MADERAS) sale de ALM-FAB; si no, BC no encuentra el
+    // lote o deja la F- en negativo.
+    local procedure AlmacenOrigenVigente(Codigo: Text): Text
+    begin
+        if UpperCase(Codigo).StartsWith('F-') then
+            exit('ALM-FAB');
+        exit(Codigo);
+    end;
+
+    // El destino del producto ensamblado: una bodega F- pasa a ALM-FAB, pero si el código es un
+    // PROYECTO se deja. F-MADERAS, F-MAD-NUE… son también obras, y el concreto entra al almacén
+    // de la obra (Location = N.º de obra).
+    local procedure AlmacenDestinoVigente(Codigo: Text): Text
+    var
+        Job: Record Job;
+    begin
+        if (StrLen(Codigo) <= MaxStrLen(Job."No.")) and Job.Get(CopyStr(Codigo, 1, MaxStrLen(Job."No."))) then
+            exit(Codigo);
+        exit(AlmacenOrigenVigente(Codigo));
+    end;
+
     local procedure GetTextValue(JObj: JsonObject; KeyName: Text): Text
     var
         JToken: JsonToken;
