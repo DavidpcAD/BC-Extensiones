@@ -458,6 +458,13 @@ codeunit 50220 "GJW Material Op Orchestrator"
         if Op."Destination Job Task No." <> '' then
             Obj.Add('newJobTaskNo', Op."Destination Job Task No.");
 
+        // realizadoPor (1.2.35.0): el reverse y el consumo final ya lo pasaban, pero el traslado
+        // físico no, y en las devoluciones y traslados entre obras de Digitación el Mov. producto
+        // del traslado quedaba sin «Digitado por». El 50159 lo pone en la Item Journal Line y el
+        // 50157 lo pasa al ILE.
+        if Op."GJW Realizado Por" <> '' then
+            Obj.Add('realizadoPor', Op."GJW Realizado Por");
+
         Arr.Add(Obj);
         Arr.WriteTo(TransfersJson);
 
