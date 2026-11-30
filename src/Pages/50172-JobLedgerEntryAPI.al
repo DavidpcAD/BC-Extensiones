@@ -49,6 +49,11 @@ page 50172 "JobLedgerEntryAPI"
                 field(DocumentDate; Rec."Document Date") { Caption = 'Document Date'; }
                 field(IDBoletaEntrega; Rec."ID Boleta Entrega") { Caption = 'ID Boleta Entrega'; }
                 field(RealizadoPor; Rec."GJW Realizado Por") { Caption = 'Realizado por'; Editable = false; }
+                field(Origen; Rec."GJW Origen") { Caption = 'Origen'; Editable = false; }
+                field(Encargado; Rec."GJW Encargado") { Caption = 'Encargado'; Editable = false; }
+                field(Bodega; Rec."GJW Bodega") { Caption = 'Bodega'; Editable = false; }
+                field(Transportista; Rec."GJW Transportista") { Caption = 'Transportista'; Editable = false; }
+                field(DigitadoPor; Rec."GJW Digitado Por") { Caption = 'Digitado por'; Editable = false; }
                 field(JobTaskNo; Rec."Job Task No.") { Caption = 'Job Task No.'; }
                 field(LineAmountLCY; Rec."Line Amount (LCY)") { Caption = 'Line Amount (LCY)'; }
                 field(UnitCost; Rec."Unit Cost") { Caption = 'Unit Cost'; }
