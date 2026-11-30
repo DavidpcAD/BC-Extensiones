@@ -72,6 +72,7 @@ page 50106 "ConsumidoObra"
     begin
         Clear(JLSums);
         jl.Reset();
+        jl.SetLoadFields("No.", "Variant Code", "Location Code", "Job Task No.", Quantity);
         if jl.FindSet() then
             repeat
                 tmpKey := JLKey(jl."No.", jl."Variant Code", jl."Location Code", jl."Job Task No.");
@@ -178,6 +179,7 @@ page 50106 "ConsumidoObra"
         // devolucion parcial no bajaba el disponible y la siguiente fallaba.
         jl.Reset();
         jl.SetFilter(Quantity, '>%1', 0);
+        jl.SetLoadFields("No.", "Variant Code", "Location Code", "Job Task No.", Description, "Unit of Measure Code", Quantity);
         if jl.FindSet() then
             repeat
                 tmpKey := JLKey(jl."No.", jl."Variant Code", jl."Location Code", jl."Job Task No.");

@@ -109,14 +109,20 @@ page 50105 "GJW Works Decomp OnSite"
         BuildVariantDescs();
     end;
 
-    // Pre-agregacion: 1 sola query a Job Ledger Entry
+    // Pre-agregacion: 1 sola query a Job Ledger Entry.
+    // Clave = item + VARIANTE + proyecto + actividad, la misma en BuildJLSums y en
+    // OnAfterGetRecord (ver JLKey). Antes: (1) sin variante, los 5 colores de un cable
+    // devolvían el total del ítem; (2) se armaba con "Location Code" y se buscaba con
+    // "Works No.", que solo coincidían porque el almacén se llama igual que la obra.
     local procedure BuildJLSums()
     begin
         Clear(JLSums);
         JL.Reset();
+        JL.SetRange(Type, JL.Type::Item);
+        JL.SetLoadFields("No.", "Variant Code", "Job No.", "Job Task No.", Quantity);
         if JL.FindSet() then
             repeat
-                tmpKey := JL."No." + '|' + JL."Location Code" + '|' + JL."Job Task No.";
+                tmpKey := JLKey(JL."No.", JL."Variant Code", JL."Job No.", JL."Job Task No.");
                 if JLSums.ContainsKey(tmpKey) then begin
                     JLSums.Get(tmpKey, tmpQty);
                     JLSums.Set(tmpKey, tmpQty + JL.Quantity);
@@ -140,7 +146,7 @@ page 50105 "GJW Works Decomp OnSite"
     trigger OnAfterGetRecord()
     begin
         // Dictionary lookups O(1) - sin queries a la DB
-        tmpKey := Rec."No." + '|' + Rec."Works No." + '|' + Rec."Task No.";
+        tmpKey := JLKey(Rec."No.", Rec."Variant Code", Rec."Works No.", Rec."Task No.");
         if JLSums.Get(tmpKey, tmpQty) then
             QtyGastado := tmpQty
         else
@@ -156,6 +162,12 @@ page 50105 "GJW Works Decomp OnSite"
             VariantDesc := '';
 
         EsConsumido := QtyGastado > 0;
+    end;
+
+    /// <summary>Clave del consumido: item + variante + proyecto (= obra) + actividad.</summary>
+    local procedure JLKey(ItemNo: Text; VariantCode: Text; WorksNo: Text; TaskNo: Text): Text
+    begin
+        exit(ItemNo + '|' + VariantCode + '|' + WorksNo + '|' + TaskNo);
     end;
 
     local procedure GetParentTaskTemp(): Text
