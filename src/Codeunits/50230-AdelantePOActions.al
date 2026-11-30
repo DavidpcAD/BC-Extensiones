@@ -8,6 +8,8 @@
 //   - SendForApproval(orderNo)       ->  OnSendPurchaseDocForApproval -> "Pendiente de aprobación"
 //   - ReleaseOrder(orderNo)          ->  PerformManualRelease  ->  Status = "Lanzado"
 //   - ReopenOrder(orderNo)           ->  PerformManualReopen   ->  Status = "Abierto"
+//   - UpdateLinePrices(orderNo, json) ->  Costo unitario directo de líneas aún sin facturar
+//                                         (también recibidas); deja el pedido Abierto
 //   - PostInvoice(...)               ->  Recibir + Facturar (Modo 1: todo bien)
 //   - PostReceipt(...)               ->  Solo Recibir       (Modo 2: factura en revisión)
 //   - PostInvoiceOfReceived(...)     ->  Solo Facturar lo ya recibido (Modo 2: cierre)
@@ -163,6 +165,97 @@ codeunit 50230 "Adelante PO Actions"
         PurchHeader.Find();
         if PurchHeader.Status <> PurchHeader.Status::Open then
             ReleasePurchDoc.PerformManualReopen(PurchHeader);
+
+        exit(StatusText(orderNo));
+    end;
+
+    /// <summary>
+    /// CORRIGE EL PRECIO (Costo unitario directo) de líneas del pedido que todavía no están
+    /// facturadas completas, también las que YA SE RECIBIERON. Es el caso de la factura en
+    /// revisión con el precio mal: el material entró con el precio de la orden como costo
+    /// PREVISTO y la factura del proveedor trae otro. BC deja cambiarlo:
+    /// el OnValidate de "Direct Unit Cost" solo exige el pedido Abierto, no mira lo recibido.
+    /// Lo que no sirve es ReplaceOrderLines, que borra y reinserta, y se niega con recepciones.
+    ///
+    /// Al facturar con el precio bueno, BC cambia el costo previsto por el real y el ajuste de
+    /// costo lleva la diferencia a lo que ya salió a las obras. Corregir ANTES de facturar es
+    /// lo que evita la nota de crédito que baja la compra pero no el consumo de la obra.
+    ///
+    /// linesJson = [{"lineNo":10000,"itemNo":"M00-0001","directUnitCost":1234.5678,"expectedCost":1200}]
+    ///   · lineNo + itemNo: la línea exacta del pedido (la app la saca de GetOrderLines).
+    ///   · expectedCost (opcional): el precio que la app leyó en BC. Si alguien lo cambió en el
+    ///     medio, no se toca nada: se escribe sobre lo que se vio, no sobre lo que haya.
+    /// Todo o nada: primero se validan TODAS las líneas; después se reabre el pedido (si hace
+    /// falta) y se cambian. Cualquier error revierte la llamada entera, reapertura incluida.
+    /// El pedido queda ABIERTO: volver a lanzarlo, o mandarlo a aprobación, lo decide la app.
+    /// Devuelve el estado del pedido.
+    /// </summary>
+    procedure UpdateLinePrices(orderNo: Code[20]; linesJson: Text): Text
+    var
+        PurchHeader: Record "Purchase Header";
+        PurchLine: Record "Purchase Line";
+        JArr: JsonArray;
+        JTok: JsonToken;
+        JObj: JsonObject;
+        v: JsonToken;
+        lineNo: Integer;
+        itm: Code[20];
+        nuevo: Decimal;
+        esperado: Decimal;
+        tieneEsperado: Boolean;
+        problemas: Text;
+    begin
+        GetOrder(PurchHeader, orderNo);
+        if not JArr.ReadFrom(linesJson) then
+            Error('No se pudieron leer las líneas (JSON inválido).');
+        if JArr.Count() = 0 then
+            Error('No vino ninguna línea a la que cambiarle el precio del pedido %1.', orderNo);
+
+        // 1) Validar TODAS antes de tocar nada.
+        foreach JTok in JArr do begin
+            JObj := JTok.AsObject();
+            lineNo := Round(GetJsonDec(JObj, 'lineNo'), 1);
+            itm := CopyStr(GetJsonText(JObj, 'itemNo'), 1, MaxStrLen(itm));
+            nuevo := GetJsonDec(JObj, 'directUnitCost');
+            tieneEsperado := false;
+            if JObj.Get('expectedCost', v) then
+                if not v.AsValue().IsNull() then begin
+                    esperado := v.AsValue().AsDecimal();
+                    tieneEsperado := true;
+                end;
+            if not PurchLine.Get(PurchLine."Document Type"::Order, orderNo, lineNo) then
+                problemas += StrSubstNo(' [línea %1 (%2): ya no está en el pedido]', lineNo, itm)
+            else
+                if PurchLine."No." <> itm then
+                    problemas += StrSubstNo(' [línea %1: es %2 y no %3]', lineNo, PurchLine."No.", itm)
+                else
+                    if PurchLine.Type = PurchLine.Type::"Charge (Item)" then
+                        problemas += StrSubstNo(' [%1: es un cargo de producto; su precio no se corrige por acá]', itm)
+                    else
+                        if (PurchLine.Quantity <> 0) and (PurchLine."Quantity Invoiced" >= PurchLine.Quantity) then
+                            problemas += StrSubstNo(' [%1: ya está facturada completa (%2 de %3); el precio ya quedó en la factura]', itm, PurchLine."Quantity Invoiced", PurchLine.Quantity)
+                        else
+                            if tieneEsperado and (Abs(PurchLine."Direct Unit Cost" - esperado) > 0.00001) then
+                                problemas += StrSubstNo(' [%1: en BC tiene %2 y la app esperaba %3; alguien lo cambió en el medio]', itm, PurchLine."Direct Unit Cost", esperado);
+            if nuevo <= 0 then
+                problemas += StrSubstNo(' [%1: el precio nuevo tiene que ser mayor que cero]', itm);
+        end;
+        if problemas <> '' then
+            Error('No se cambió ningún precio del pedido %1:%2', orderNo, problemas);
+
+        // 2) Abierto, que es lo único que BC pide. Mismo camino que ReopenOrder: cancela la
+        //    solicitud de aprobación abierta antes de reabrir.
+        if PurchHeader.Status <> PurchHeader.Status::Open then
+            ReopenOrder(orderNo);
+
+        // 3) Cambiar. El Validate recalcula importe, descuento e IVA de la línea.
+        foreach JTok in JArr do begin
+            JObj := JTok.AsObject();
+            lineNo := Round(GetJsonDec(JObj, 'lineNo'), 1);
+            PurchLine.Get(PurchLine."Document Type"::Order, orderNo, lineNo);
+            PurchLine.Validate("Direct Unit Cost", GetJsonDec(JObj, 'directUnitCost'));
+            PurchLine.Modify(true);
+        end;
 
         exit(StatusText(orderNo));
     end;
@@ -1016,12 +1109,30 @@ codeunit 50230 "Adelante PO Actions"
         if LinesArr.Count() = 0 then
             Error('"lines" está vacío: no se reescribió nada. Este procedure reemplaza con líneas nuevas.');
 
-        // Borrar TODAS las líneas actuales (DeleteAll con trigger limpia asignaciones de cargo).
+        // Borrar TODAS las líneas actuales, con trigger (limpia asignaciones de cargo,
+        // reservas y comentarios), una por una y con SuspendStatusCheck: es el mismo
+        // patrón con el que BC borra las líneas cuando se borra el pedido entero
+        // (Purchase Header, DeletePurchaseLines).
+        //
+        // Por qué no DeleteAll(true): el OnDelete de cada línea, para cuadrar el redondeo
+        // del IVA, REVALIDA una línea VECINA del pedido (UpdateVATAmounts ->
+        // ValidateLineDiscountPercent -> UpdateUnitCost). Si la vecina lleva obra, eso arma
+        // una línea de diario de proyecto con su artículo, y esa tabla solo acepta artículos
+        // NO bloqueados. Una línea vieja con un artículo bloqueado y obra hacía fallar el
+        // reemplazo ENTERO aunque la orden nueva ya no la trajera, y BC se quedaba con las
+        // líneas viejas (CP-006818, M17-0274, 23/11/2026: "The field No. of table Project
+        // Journal Line contains a value (M17-0274) that cannot be found in the related
+        // table (Item)"). Con el chequeo suspendido el OnDelete se salta ese reparto, que
+        // no sirve de nada si se borran todas. El pedido ya se exigió Abierto (Guard 1).
         PurchLine.Reset();
         PurchLine.SetRange("Document Type", PurchLine."Document Type"::Order);
         PurchLine.SetRange("Document No.", orderNo);
         deletedCount := PurchLine.Count();
-        PurchLine.DeleteAll(true);
+        if PurchLine.FindSet() then
+            repeat
+                PurchLine.SuspendStatusCheck(true);
+                PurchLine.Delete(true);
+            until PurchLine.Next() = 0;
 
         // Crear las líneas nuevas. Cualquier fallo -> Error -> rollback total (todo o nada).
         lastLineNo := 0;
